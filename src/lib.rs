@@ -12,7 +12,7 @@ use std::alloc::{alloc, dealloc, Layout};
 use std::cell::UnsafeCell;
 
 const ABI_VERSION: u32 = 4;
-const DESCRIPTION: &[u8] = br#"{"readers":["mpq"],"decoders":["mpq"]}"#;
+const DESCRIPTION: &[u8] = br#"{"readers":["mpq"],"decoders":["mpq"],"layered":["mpq"]}"#;
 const ALIGN: usize = 16;
 
 const CORRUPT: i64 = -1;

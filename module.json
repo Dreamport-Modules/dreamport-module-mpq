@@ -1,1 +1,1 @@
-{ "abi": 4, "decoders": ["mpq"], "readers": ["mpq"] }
+{ "abi": 4, "decoders": ["mpq"], "readers": ["mpq"], "layered": ["mpq"] }

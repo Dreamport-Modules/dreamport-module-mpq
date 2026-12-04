@@ -51,6 +51,13 @@ archive lines, paths and problem lines; every file C# extracts reads back throug
 the encrypted ones, each listed as a problem line. The decoder answers as the C# reader's on 50,223 pieces, valid
 and damaged.
 
+### Several archives
+
+The module describes `mpq` as `layered`: when a source finds several archives, the later one by name replaces the
+earlier one's files, and a file keeps the spelling it was first seen with. A delete marker is left out, as in one
+archive, so a file a later archive deletes stays from the earlier one. The C# reader removed it. Only later MPQ
+versions write delete markers.
+
 ## From the base module
 
 A **module** is code a Somnium world can ask the client to use when it reads a game's files. It is
