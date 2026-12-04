@@ -11,6 +11,7 @@ use super::Failed;
 use crate::host::Container;
 
 pub const MOST_ENTRIES: usize = 1 << 22;
+pub const MOST_PROOF: i64 = 64 << 20;
 
 const RECORD: usize = 16;
 const EMPTY: u32 = 0xFFFF_FFFF;
@@ -56,13 +57,30 @@ pub fn read(file: &Container, header: &Header) -> Result<Tables, Failed> {
         })
         .collect();
 
-    let mut start = hash_at.min(block_at);
-    let mut end = (hash_at + hash_len).max(block_at + block_len);
-    if let Some(h) = &high {
-        start = start.min(hi_at);
-        end = end.max(hi_at + h.len() as i64);
+    let hi = high.as_ref().map(|h| (hi_at, h.len() as i64));
+    let (proof_at, proof_length) = proof(&[(hash_at, hash_len), (block_at, block_len)], hi);
+    Ok(Tables { hashes, blocks: records, proof_at, proof_length })
+}
+
+/// What the archive line proves: every table, as the C# reader proves it. Tables more than 64 MiB apart, which the C#
+/// reader refuses to prove (index mode), prove the block table, and the hi-block table with it when both fit in 64 MiB.
+fn proof(tables: &[(i64, i64); 2], hi: Option<(i64, i64)>) -> (i64, i64) {
+    let span = |parts: &[(i64, i64)]| {
+        let start = parts.iter().map(|p| p.0).min().unwrap_or(0);
+        let end = parts.iter().map(|p| p.0 + p.1).max().unwrap_or(0);
+        (start, end - start)
+    };
+    let mut all = tables.to_vec();
+    all.extend(hi);
+    let whole = span(&all);
+    if whole.1 <= MOST_PROOF {
+        return whole;
     }
-    Ok(Tables { hashes, blocks: records, proof_at: start, proof_length: end - start })
+    let block = tables[1];
+    match hi.map(|h| span(&[block, h])) {
+        Some(with_hi) if with_hi.1 <= MOST_PROOF => with_hi,
+        _ => block,
+    }
 }
 
 impl Tables {

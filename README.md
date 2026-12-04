@@ -30,11 +30,15 @@ an imploded file are left out, as the C# reader leaves them out.
   A file in sectors lists them from its offset table, which the module decrypts while listing (the key less one); a
   file kept in sectors is each sector as it lies; a file in one piece is block 0. No block is `stored`, since each
   must be decrypted.
+- An encrypted file in one piece over 64 MiB, more than one block a host decodes at once, is a solid of its own: the
+  archive line's `solids` names its stored bytes, `mpq-encrypted`, its size and its key as `param`, and its entry is
+  `{"path":"...","solid":k,"at":0,"size":n}`. Hosts read solids in extract mode only. Such a piece is only decrypted,
+  never decompressed: the C# reader decodes no compressed piece over 64 MiB, so it is a piece kept as it lies, even when
+  its flags say compressed.
 - A delete marker is `{"path":"...","deleted":true}`: it removes that file from the archives before this one.
 - A file whose sizes or place the C# reader refuses, or whose offset table does not lie inside it in order, is a
-  problem line with the C# reader's sentence. So is an encrypted file in one piece over 64 MiB, more than one block a
-  host decodes at once (the C# reader extracts it). Which files a world takes, the order between archives and the
-  limits stay in the host.
+  problem line with the C# reader's sentence, among them a compressed piece over 64 MiB. Which files a world takes, the
+  order between archives and the limits stay in the host.
 
 **The decoder `mpq`.** It takes a sector or a one-piece file whole, its first byte naming the compression: `0x02` zlib
 (with or without its Adler-32, as the contract's `DreamportZlib` reads it) and `0x10` bzip2 (one stream, randomised
@@ -45,27 +49,32 @@ supported (-2), as the C# reader refuses it; anything that does not decode to ex
 decrypted with the key `param + block` (32 bits, wrapping), as MPQ encrypts sector `block` of a file; then, when it is
 as long as it decodes to, it is kept, otherwise it is decoded as `mpq` decodes. A `param` or `block` outside 0 to
 2^32 - 1 is refused (-5). Plain `dp_decode` refuses `mpq-encrypted` (-2), so a host that does not know `param` never
-reads an encrypted file's bytes wrongly; it refuses the entry instead.
+reads an encrypted file's bytes wrongly; it refuses the entry instead. As a solid, through `dp_stream_begin(name,
+size, param)` and `dp_stream_next`: the bytes are decrypted as they arrive, the module holding the cipher, up to three
+bytes of a word not yet whole and what one call could not give back, never the whole file. More input than `size` is
+refused (-1); any name but `mpq-encrypted` (-2).
 
 **Refusals.** `dp_list` refuses a whole archive with -2 when it is something this reader does not open: another
 format (5 and later), sectors over 16 MiB, no hash and block tables (HET and BET only), tables over 4,194,304
 entries, or a `(listfile)` over 64 MiB or compressed in a way it does not decode. It refuses with -1 for the rest: no
 MPQ header, a short header, tables outside the archive, a hash entry pointing past the block table, a `(listfile)`
-that cannot be read. Tables more than 64 MiB apart are listed (each table is its own reads); the archive line then
-proves a region over 64 MiB, which the C# reader refuses only in index mode.
+that cannot be read. Tables more than 64 MiB apart are listed, each table read on its own. The C# reader proves no region
+over 64 MiB (it refuses such an archive in index mode), so the archive line then proves the block table, with the
+hi-block table when both fit in 64 MiB; otherwise it proves every table, as the C# reader does.
 
-Measured 2026-12-04 in Wasmtime 48 from .NET 10 against the C# reader (`prototypes/ModuleOracles/Mpq`): the 91
-archives the C# suite writes or checks, each refusal it checks, an archive whose tables lie 65 MiB apart, and 1,000
-damaged copies give the same refusals, archive lines, paths, problem lines and delete markers, and each encrypted
-file's param is the C# reader's key; every file C# extracts, 765 of them encrypted, reads back through the host to the
-same bytes, with no gaps. The decoders answer as the C# reader's on 3,223 pieces and 1,946 encrypted blocks, valid
-and damaged.
+Measured 2026-12-04 in Wasmtime 48 from .NET 10 against the C# reader (`prototypes/ModuleOracles/Mpq`): the 92
+archives the C# suite writes or checks, each refusal it checks, an archive whose tables lie 65 MiB apart, one with two
+encrypted pieces of 65 MiB, and 1,000 damaged copies give the same refusals, archive lines, paths, problem lines and
+delete markers, and each encrypted file's param is the C# reader's key; every file C# extracts, 767 of them encrypted
+(2 as solids), reads back through the host to the same bytes, with no gaps. The decoders answer as the C# reader's on
+3,223 pieces and 1,946 encrypted blocks, valid and damaged, and the stream on 200 streams fed in pieces of 1 to 9,000
+bytes.
 
 ### Several archives
 
 The module describes `mpq` as `layered`: when a source finds several archives, the later one by name replaces the
 earlier one's files, a file keeps the spelling it was first seen with, and a later archive's delete marker removes
-the file from the earlier ones. On 304 folders of two to four archives (encrypted files, delete markers, names in
+the file from the earlier ones. On 305 folders of two to four archives (encrypted files, delete markers, names in
 other cases), a host applying `layered` and `deleted` as ABI v4 says writes the same files, path and bytes, as the C#
 reader. A host older than `deleted` refuses such a listing.
 

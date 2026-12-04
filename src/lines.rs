@@ -1,8 +1,9 @@
 //! The ABI v4 listing: UTF-8 JSON Lines, the container first, then one line per file its listfile names, in that order:
-//! where its bytes lie, why they cannot be located, or that this archive deletes it from the archives before it.
+//! where its bytes lie, why they cannot be located, or that this archive deletes it from the archives before it. A file
+//! that is a solid of its own is named on the archive line, in the order its entries come.
 
 use crate::host::{Container, Refused, TOO_LARGE};
-use crate::mpq::locate::{self, Range};
+use crate::mpq::locate::{self, Located, Range, Solid, ENCRYPTED_DECODER};
 use crate::mpq::selection::{self, Kind};
 use crate::mpq::unpack::refusal;
 use crate::mpq::{listing, Failed};
@@ -16,11 +17,10 @@ pub fn list_mpq(file: &Container) -> Result<Vec<u8>, Refused> {
     };
     let (index_at, index_length) = locate::proven(&mpq);
 
-    let mut lines = Lines::default();
+    let mut entries = Lines::default();
+    let mut solids = String::new();
+    let mut count = 0usize;
     let mut line = String::new();
-    let _ = write!(line, "{{\"archive\":{{\"indexAt\":{},\"indexLength\":{},\"mount\":\"\"}}}}", index_at, index_length);
-    lines.add(&line)?;
-
     for named in &mpq.named {
         let kind = selection::kind(&mpq.tables.blocks[named.block]);
         if kind == Kind::LeftOut {
@@ -33,7 +33,12 @@ pub fn list_mpq(file: &Container) -> Result<Vec<u8>, Refused> {
             line.push_str(",\"deleted\":true");
         } else {
             match locate::one(file, &mpq, named)? {
-                Ok(range) => entry(&mut line, &range),
+                Ok(Located::Range(range)) => entry(&mut line, &range),
+                Ok(Located::Solid(s)) => {
+                    solid(&mut solids, &s);
+                    let _ = write!(line, ",\"solid\":{},\"at\":0,\"size\":{}", count, s.size);
+                    count += 1;
+                }
                 Err(problem) => {
                     line.push_str(",\"problem\":");
                     quote(&mut line, problem.as_bytes());
@@ -41,9 +46,27 @@ pub fn list_mpq(file: &Container) -> Result<Vec<u8>, Refused> {
             }
         }
         line.push('}');
-        lines.add(&line)?;
+        entries.add(&line)?;
     }
+
+    line.clear();
+    let _ = write!(line, "{{\"archive\":{{\"indexAt\":{},\"indexLength\":{},\"mount\":\"\"", index_at, index_length);
+    if count > 0 {
+        let _ = write!(line, ",\"solids\":[{}]", solids);
+    }
+    line.push_str("}}");
+    let mut lines = Lines::default();
+    lines.add(&line)?;
+    lines.out.try_reserve(entries.out.len()).map_err(|_| Refused(TOO_LARGE))?;
+    lines.out.extend_from_slice(&entries.out);
     Ok(lines.out)
+}
+
+fn solid(solids: &mut String, s: &Solid) {
+    if !solids.is_empty() {
+        solids.push(',');
+    }
+    let _ = write!(solids, "{{\"offset\":{},\"length\":{},\"decoder\":\"{}\",\"size\":{},\"param\":{}}}", s.offset, s.length, ENCRYPTED_DECODER, s.size, s.key);
 }
 
 fn entry(line: &mut String, r: &Range) {

@@ -54,14 +54,31 @@ pub fn key_of(path: &[u8], position: u32, size: u32, fix_key: bool) -> u32 {
 }
 
 /// Whole little-endian words decrypted in place; a last part of a word is left as it is.
-pub fn decrypt(data: &mut [u8], mut key: u32) {
-    let t = table();
-    let mut seed: u32 = 0xEEEE_EEEE;
+pub fn decrypt(data: &mut [u8], key: u32) {
+    let mut cipher = Cipher::new(key);
     for word in data.chunks_exact_mut(4) {
-        seed = seed.wrapping_add(t[0x400 + (key & 0xFF) as usize]);
-        let plain = u32::from_le_bytes([word[0], word[1], word[2], word[3]]) ^ key.wrapping_add(seed);
-        key = ((!key) << 0x15).wrapping_add(0x1111_1111) | (key >> 0x0B);
-        seed = plain.wrapping_add(seed).wrapping_add(seed << 5).wrapping_add(3);
+        let plain = cipher.word(u32::from_le_bytes([word[0], word[1], word[2], word[3]]));
         word.copy_from_slice(&plain.to_le_bytes());
+    }
+}
+
+/// The cipher between one word and the next, so a file can be decrypted as its bytes arrive.
+pub struct Cipher {
+    key: u32,
+    seed: u32,
+}
+
+impl Cipher {
+    pub fn new(key: u32) -> Cipher {
+        Cipher { key, seed: 0xEEEE_EEEE }
+    }
+
+    pub fn word(&mut self, word: u32) -> u32 {
+        let t = table();
+        self.seed = self.seed.wrapping_add(t[0x400 + (self.key & 0xFF) as usize]);
+        let plain = word ^ self.key.wrapping_add(self.seed);
+        self.key = ((!self.key) << 0x15).wrapping_add(0x1111_1111) | (self.key >> 0x0B);
+        self.seed = plain.wrapping_add(self.seed).wrapping_add(self.seed << 5).wrapping_add(3);
+        plain
     }
 }

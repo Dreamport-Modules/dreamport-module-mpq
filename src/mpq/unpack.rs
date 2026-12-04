@@ -22,7 +22,6 @@ pub const OTHER_CODEC: &str = "a file is compressed in a way this reader does no
 pub const IMPLODED: &str = "a file is imploded (PKWARE), which this reader does not decode yet";
 pub const TOO_LARGE_EXTRACTED: &str = "a file is over 512 MiB, more than one copy may be; read it in place (index mode)";
 
-pub const TOO_LARGE_ENCRYPTED_UNIT: &str = "an encrypted file in one piece declares more than 64 MiB, more than one block a host decrypts at once";
 
 /// What `dp_list` returns for an archive it cannot list: -2 for what this reader does not open, -1 for the rest.
 pub fn refusal(problem: &str) -> i64 {

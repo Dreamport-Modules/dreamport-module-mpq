@@ -3,6 +3,7 @@
 //! compressed piece is one block of the decoder `mpq`, a file in sectors is its sectors, those kept as they lie named
 //! stored. An encrypted file names the decoder `mpq-encrypted` for every block and carries its key as its param: block i
 //! is decrypted with the key plus i, as MpqFileBytes.cs decrypts it, the offset table already read here with the key less one.
+//! An encrypted file in one piece over 64 MiB, more than one block, is a solid of its own, decrypted as it streams.
 
 use super::block::{Block, COMPRESS, ENCRYPTED, EXISTS, FIX_KEY, SINGLE_UNIT};
 use super::bytes::u32;
@@ -17,6 +18,20 @@ pub const STORED: &str = "stored";
 pub const DECODER: &str = "mpq";
 pub const ENCRYPTED_DECODER: &str = "mpq-encrypted";
 
+/// Where a file's bytes lie: a range, or a solid of its own.
+pub enum Located {
+    Range(Range),
+    Solid(Solid),
+}
+
+/// Bytes `[offset, offset + length)` of the archive, decrypted with `key` as one stream, are the file's `size` bytes.
+pub struct Solid {
+    pub offset: i64,
+    pub length: i64,
+    pub size: u32,
+    pub key: u32,
+}
+
 pub struct Range {
     pub offset: i64,
     pub length: i64,
@@ -30,17 +45,17 @@ pub struct Range {
 }
 
 impl Range {
-    fn stored(offset: i64, size: u32) -> Range {
-        Range { offset, length: size as i64, method: 0, size, decoder: STORED, block_size: 0, blocks: Vec::new(), stored_blocks: Vec::new(), param: None }
+    fn stored(offset: i64, size: u32) -> Located {
+        Located::Range(Range { offset, length: size as i64, method: 0, size, decoder: STORED, block_size: 0, blocks: Vec::new(), stored_blocks: Vec::new(), param: None })
     }
 }
 
-/// The archive's proof: its hash, block and hi-block tables.
+/// The archive's proof: its tables.
 pub fn proven(listing: &Listing) -> (i64, i64) {
     (listing.tables.proof_at, listing.tables.proof_length)
 }
 
-pub fn one(file: &Container, listing: &Listing, named: &Named) -> Result<Result<Range, &'static str>, Refused> {
+pub fn one(file: &Container, listing: &Listing, named: &Named) -> Result<Result<Located, &'static str>, Refused> {
     let header = &listing.header;
     let b = listing.tables.blocks[named.block];
     if let Some(problem) = selection::sizes(&b, header, file.len()) {
@@ -64,7 +79,7 @@ pub fn one(file: &Container, listing: &Listing, named: &Named) -> Result<Result<
             return Ok(Err(STORED_SIZES));
         }
         let blocks = vec![b.stored];
-        return Ok(Ok(Range { offset, length: b.stored as i64, method, size: b.size, decoder: DECODER, block_size: b.size, blocks, stored_blocks: Vec::new(), param: None }));
+        return Ok(Ok(Located::Range(Range { offset, length: b.stored as i64, method, size: b.size, decoder: DECODER, block_size: b.size, blocks, stored_blocks: Vec::new(), param: None })));
     }
 
     let sectors = match sectors(file, header, &b, offset, None)? {
@@ -75,23 +90,18 @@ pub fn one(file: &Container, listing: &Listing, named: &Named) -> Result<Result<
         return Ok(Ok(Range::stored(offset + sectors.first, b.size)));
     }
     let length = sectors.end - sectors.first;
-    Ok(Ok(Range { offset: offset + sectors.first, length, method, size: b.size, decoder: DECODER, block_size: header.sector_size(), blocks: sectors.blocks, stored_blocks: sectors.kept, param: None }))
+    let block_size = header.sector_size();
+    Ok(Ok(Located::Range(Range { offset: offset + sectors.first, length, method, size: b.size, decoder: DECODER, block_size, blocks: sectors.blocks, stored_blocks: sectors.kept, param: None })))
 }
 
-/// Every block needs its key, so none is stored: one piece is block 0, a file kept in sectors is each sector as it lies.
-fn encrypted(file: &Container, header: &Header, b: &Block, offset: i64, key: u32) -> Result<Result<Range, &'static str>, Refused> {
+/// Every block needs its key, so none is stored: one piece is block 0, or a solid when it is over one block (the C# reader
+/// decodes no compressed piece over 64 MiB, so such a piece is kept as it lies and only decrypted); a file kept in sectors
+/// is each sector as it lies.
+fn encrypted(file: &Container, header: &Header, b: &Block, offset: i64, key: u32) -> Result<Result<Located, &'static str>, Refused> {
     let method = b.flags & !EXISTS;
     let sector = header.sector_size();
-    let keyed = |offset: i64, length: i64, block_size: u32, blocks: Vec<u32>| Range {
-        offset,
-        length,
-        method,
-        size: b.size,
-        decoder: ENCRYPTED_DECODER,
-        block_size,
-        blocks,
-        stored_blocks: Vec::new(),
-        param: Some(key),
+    let keyed = |offset: i64, length: i64, block_size: u32, blocks: Vec<u32>| {
+        Located::Range(Range { offset, length, method, size: b.size, decoder: ENCRYPTED_DECODER, block_size, blocks, stored_blocks: Vec::new(), param: Some(key) })
     };
 
     if b.is(SINGLE_UNIT) {
@@ -99,7 +109,10 @@ fn encrypted(file: &Container, header: &Header, b: &Block, offset: i64, key: u32
             return Ok(Err(STORED_SIZES));
         }
         if b.size > MOST_DECODED {
-            return Ok(Err(TOO_LARGE_ENCRYPTED_UNIT));
+            if b.stored != b.size {
+                return Ok(Err(TOO_LARGE_UNIT));
+            }
+            return Ok(Ok(Located::Solid(Solid { offset, length: b.stored as i64, size: b.size, key })));
         }
         return Ok(Ok(keyed(offset, b.stored as i64, b.size, vec![b.stored])));
     }

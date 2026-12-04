@@ -1,13 +1,14 @@
 //! Somnium's Blizzard MPQ reader as a WebAssembly module (ABI v4): the reader `mpq`, formats 1 to 4, and the decoder
 //! `mpq`, one compressed piece of an MPQ file (its compression byte, then zlib or bzip2), and the decoder `mpq-encrypted`,
 //! one block of an encrypted file, decrypted with the entry's param (the file's key) plus the block's index before it is
-//! decoded as `mpq` decodes. A translation of the client's `Unpackers/Mpq/*.cs`. Its only import is `dp_host.read`, the
+//! decoded as `mpq` decodes, or, for a file in one piece over 64 MiB, streamed as a solid. A translation of the client's `Unpackers/Mpq/*.cs`. Its only import is `dp_host.read`, the
 //! container being listed.
 
 mod host;
 mod inflate_walk;
 mod lines;
 mod mpq;
+mod stream;
 mod zlib;
 
 use std::alloc::{alloc, dealloc, Layout};
@@ -27,6 +28,13 @@ struct State(UnsafeCell<Vec<u8>>);
 unsafe impl Sync for State {}
 
 static LISTING: State = State(UnsafeCell::new(Vec::new()));
+
+struct Streaming(UnsafeCell<Option<stream::Stream>>);
+
+// As LISTING: one instance, one call at a time.
+unsafe impl Sync for Streaming {}
+
+static STREAM: Streaming = Streaming(UnsafeCell::new(None));
 
 #[no_mangle]
 pub extern "C" fn dp_abi() -> u32 {
@@ -98,6 +106,50 @@ fn answer(problem: &str) -> i64 {
         UNSUPPORTED
     } else {
         CORRUPT
+    }
+}
+
+/// A solid of `mpq-encrypted`: its param is the file's key; it decodes to `size` bytes, which arrive as they lie.
+#[no_mangle]
+pub extern "C" fn dp_stream_begin(name_ptr: u32, name_len: u32, size: i64, param: i64) -> i64 {
+    let state = unsafe { &mut *STREAM.0.get() };
+    *state = None;
+    if name_ptr == 0 && name_len != 0 {
+        return host::BAD_ARGUMENTS;
+    }
+    let name: &[u8] = if name_len == 0 { &[] } else { unsafe { std::slice::from_raw_parts(name_ptr as usize as *const u8, name_len as usize) } };
+    if name != b"mpq-encrypted" {
+        return UNSUPPORTED;
+    }
+    if !(0..=MOST_KEY).contains(&param) || size < 0 {
+        return host::BAD_ARGUMENTS;
+    }
+    if size > i32::MAX as i64 {
+        return host::TOO_LARGE;
+    }
+    *state = Some(stream::Stream::new(param as u32, size as u64));
+    0
+}
+
+#[no_mangle]
+pub extern "C" fn dp_stream_next(in_ptr: u32, in_len: u32, out_ptr: u32, out_cap: u32) -> i64 {
+    let state = unsafe { &mut *STREAM.0.get() };
+    let stream = match state.as_mut() {
+        Some(stream) => stream,
+        None => return host::BAD_ARGUMENTS,
+    };
+    if (in_ptr == 0 && in_len != 0) || (out_ptr == 0 && out_cap != 0) || out_cap > i32::MAX as u32 {
+        *state = None;
+        return host::BAD_ARGUMENTS;
+    }
+    let input: &[u8] = if in_len == 0 { &[] } else { unsafe { std::slice::from_raw_parts(in_ptr as usize as *const u8, in_len as usize) } };
+    let output: &mut [u8] = if out_cap == 0 { &mut [] } else { unsafe { std::slice::from_raw_parts_mut(out_ptr as usize as *mut u8, out_cap as usize) } };
+    match stream.next(input, output) {
+        Ok(n) => n as i64,
+        Err(refused) => {
+            *state = None;
+            refused
+        }
     }
 }
 
