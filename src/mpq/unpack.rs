@@ -10,7 +10,6 @@ pub const TABLES_OUTSIDE: &str = "its hash, block or hi-block table does not fit
 pub const HASH_OUTSIDE: &str = "its hash table points at a block its block table does not hold";
 pub const LISTFILE_TOO_LARGE: &str = "its (listfile) is over 64 MiB";
 pub const LISTFILE_UNREAD: &str = "its (listfile) cannot be read";
-pub const TABLES_APART: &str = "its tables lie more than 64 MiB apart, too far to prove before each read; prepare it in extract mode";
 
 pub const OUTSIDE: &str = "a file's bytes do not lie inside the archive";
 pub const STORED_SIZES: &str = "a file kept as it is declares two different sizes";
@@ -23,12 +22,12 @@ pub const OTHER_CODEC: &str = "a file is compressed in a way this reader does no
 pub const IMPLODED: &str = "a file is imploded (PKWARE), which this reader does not decode yet";
 pub const TOO_LARGE_EXTRACTED: &str = "a file is over 512 MiB, more than one copy may be; read it in place (index mode)";
 
-pub const ENCRYPTED_FILE: &str ="an encrypted file: its key comes from its name and each sector's from its place, which a listing cannot give a decoder";
+pub const TOO_LARGE_ENCRYPTED_UNIT: &str = "an encrypted file in one piece declares more than 64 MiB, more than one block a host decrypts at once";
 
 /// What `dp_list` returns for an archive it cannot list: -2 for what this reader does not open, -1 for the rest.
 pub fn refusal(problem: &str) -> i64 {
     let unread_unsupported = problem.strip_prefix(LISTFILE_UNREAD).and_then(|p| p.strip_prefix(": ")).is_some_and(|p| p == IMPLODED || p.starts_with(OTHER_CODEC));
-    if unread_unsupported || [OTHER_FORMAT, TOO_LARGE_SECTOR, NO_TABLES, TABLES_TOO_LARGE, LISTFILE_TOO_LARGE, TABLES_APART].contains(&problem) {
+    if unread_unsupported || [OTHER_FORMAT, TOO_LARGE_SECTOR, NO_TABLES, TABLES_TOO_LARGE, LISTFILE_TOO_LARGE].contains(&problem) {
         -2
     } else {
         -1

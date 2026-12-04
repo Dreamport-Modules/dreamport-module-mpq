@@ -1,7 +1,8 @@
 //! MpqFileBytes.cs: one MPQ file decoded into exactly its size: kept as it lies; one unit; or sectors, each listed in the
 //! offset table at its start, each kept when it is as long as it decodes to and otherwise one byte naming its compression,
 //! then the compressed bytes. Encrypted words are decrypted with the file's key, the offset table with the key less one
-//! and sector i with the key plus i. Here it reads the (listfile); `decompress` is also the decoder `mpq`.
+//! and sector i with the key plus i. Here it reads the (listfile); `decompress` is also the decoder `mpq`, and `keyed`
+//! the decoder `mpq-encrypted`.
 
 use super::block::{Block, COMPRESS, ENCRYPTED, IMPLODE, SINGLE_UNIT};
 use super::bytes::u32;
@@ -92,6 +93,20 @@ fn sectors(mut raw: Vec<u8>, block: &Block, key: u32, sector_size: u32) -> Resul
         }
     }
     Ok(output)
+}
+
+/// One encrypted block, as the C# reader reads a sector or a piece: decrypted with its key, then kept when it is as long as
+/// it decodes to, otherwise decompressed. The input is left as the host gave it.
+pub fn keyed(piece: &[u8], key: u32, output: &mut [u8]) -> Result<(), Option<String>> {
+    let mut plain = Vec::new();
+    plain.try_reserve_exact(piece.len()).map_err(|_| None)?;
+    plain.extend_from_slice(piece);
+    crypt::decrypt(&mut plain, key);
+    if plain.len() == output.len() {
+        output.copy_from_slice(&plain);
+        return Ok(());
+    }
+    decompress(&plain, output).map_err(Some)
 }
 
 /// One compressed piece: its first byte names the compression, the rest decodes to exactly `output`'s length.

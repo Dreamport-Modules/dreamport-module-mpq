@@ -1,9 +1,11 @@
-//! The ABI v4 listing: UTF-8 JSON Lines, the container first, then one line per file its listfile names, in that order.
+//! The ABI v4 listing: UTF-8 JSON Lines, the container first, then one line per file its listfile names, in that order:
+//! where its bytes lie, why they cannot be located, or that this archive deletes it from the archives before it.
 
 use crate::host::{Container, Refused, TOO_LARGE};
-use crate::mpq::locate::{self, Range, MOST_PROOF};
-use crate::mpq::unpack::{refusal, TABLES_APART};
-use crate::mpq::{listing, selection, Failed};
+use crate::mpq::locate::{self, Range};
+use crate::mpq::selection::{self, Kind};
+use crate::mpq::unpack::refusal;
+use crate::mpq::{listing, Failed};
 use std::fmt::Write;
 
 pub fn list_mpq(file: &Container) -> Result<Vec<u8>, Refused> {
@@ -12,26 +14,30 @@ pub fn list_mpq(file: &Container) -> Result<Vec<u8>, Refused> {
         Err(Failed::Problem(problem)) => return Err(Refused(refusal(&problem))),
         Err(Failed::Host(refused)) => return Err(refused),
     };
-    let kept: Vec<_> = mpq.named.iter().filter(|n| !selection::left_out(&mpq.tables.blocks[n.block])).collect();
     let (index_at, index_length) = locate::proven(&mpq);
-    if !kept.is_empty() && index_length > MOST_PROOF {
-        return Err(Refused(refusal(TABLES_APART)));
-    }
 
     let mut lines = Lines::default();
     let mut line = String::new();
     let _ = write!(line, "{{\"archive\":{{\"indexAt\":{},\"indexLength\":{},\"mount\":\"\"}}}}", index_at, index_length);
     lines.add(&line)?;
 
-    for named in kept {
+    for named in &mpq.named {
+        let kind = selection::kind(&mpq.tables.blocks[named.block]);
+        if kind == Kind::LeftOut {
+            continue;
+        }
         line.clear();
         line.push_str("{\"path\":");
         quote(&mut line, &named.path);
-        match locate::one(file, &mpq, named)? {
-            Ok(range) => entry(&mut line, &range),
-            Err(problem) => {
-                line.push_str(",\"problem\":");
-                quote(&mut line, problem.as_bytes());
+        if kind == Kind::Deleted {
+            line.push_str(",\"deleted\":true");
+        } else {
+            match locate::one(file, &mpq, named)? {
+                Ok(range) => entry(&mut line, &range),
+                Err(problem) => {
+                    line.push_str(",\"problem\":");
+                    quote(&mut line, problem.as_bytes());
+                }
             }
         }
         line.push('}');
@@ -50,6 +56,9 @@ fn entry(line: &mut String, r: &Range) {
     if !r.stored_blocks.is_empty() {
         line.push_str(",\"storedBlocks\":");
         numbers(line, &r.stored_blocks);
+    }
+    if let Some(param) = r.param {
+        let _ = write!(line, ",\"param\":{}", param);
     }
 }
 

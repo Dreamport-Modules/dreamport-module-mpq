@@ -1,12 +1,13 @@
 # Dreamport module: Blizzard .mpq
 
 A fork of [SomniumSpace/dreamport](https://github.com/SomniumSpace/dreamport) that offers the reader `mpq` (every
-file a Blizzard MPQ archive, formats 1 to 4, names in its own `(listfile)`, and where its bytes lie) and the decoder
-`mpq` (one compressed piece of an MPQ file: its compression byte, then zlib or bzip2). It is a Rust translation of
-Somnium's C# reader (`Unpackers/Mpq`) and of the contract's zlib, checked file by file and byte by byte against
-them. It is not Blizzard's code.
+file a Blizzard MPQ archive, formats 1 to 4, names in its own `(listfile)`, and where its bytes lie), the decoder
+`mpq` (one compressed piece of an MPQ file: its compression byte, then zlib or bzip2) and the decoder `mpq-encrypted`
+(one block of an encrypted file, decrypted with its key, then kept or decoded as `mpq` decodes). It is a Rust
+translation of Somnium's C# reader (`Unpackers/Mpq`) and of the contract's zlib, checked file by file and byte by
+byte against them. It is not Blizzard's code.
 
-## This fork's reader and decoder
+## This fork's reader and decoders
 
 `src/lib.rs` exports the ABI and `src/lines.rs` writes the listing; `src/mpq/` holds one Rust file per file of the
 C# reader (the header, the hash and block tables, the cipher, the listfile, the size checks, locating a file, and
@@ -15,8 +16,8 @@ bzip2), and `src/zlib.rs` and `src/inflate_walk.rs` translate the contract's `Dr
 
 **What it lists.** The archive line proves the hash, block and hi-block tables (`indexAt`, `indexLength`) and has no
 mount (`""`). Each file the `(listfile)` names is listed once, in the listfile's order, with `/` for the archive's
-`\`, one character per byte. A name in two locales is the neutral one. A file that does not exist, a delete marker,
-a patch file and an imploded file are left out, as the C# reader leaves them out.
+`\`, one character per byte. A name in two locales is the neutral one. A file that does not exist, a patch file and
+an imploded file are left out, as the C# reader leaves them out.
 
 - A file kept as it lies, or of no bytes, is one range: `method` 0, `decoder` `stored`, exactly as the C# reader.
 - A file in one compressed piece is one block of the decoder `mpq` (`blockSize` its size, `blocks` its stored length);
@@ -24,39 +25,49 @@ a patch file and an imploded file are left out, as the C# reader leaves them out
 - A file in sectors is its sectors, read from its offset table: `offset` where the first sector starts, `blockSize`
   the archive's sector size, `blocks` each sector's length, and `storedBlocks` the sectors kept as they lie. When every
   sector is kept, the file is one `stored` range. `method` is the file's flags, as the C# reader writes them.
-- An encrypted file is a problem line: its key comes from its name, and each sector's from its place, and a listing
-  cannot give either to a decoder (ABI v4). The C# reader reads such files back with its own words; a host cannot.
+- An encrypted file names `mpq-encrypted` for every block, compressed or not, and carries its key as `"param"`: the
+  key of its name, turned by where it lies and its size when the archive says so (the C# reader's `MpqCrypt.KeyOf`).
+  A file in sectors lists them from its offset table, which the module decrypts while listing (the key less one); a
+  file kept in sectors is each sector as it lies; a file in one piece is block 0. No block is `stored`, since each
+  must be decrypted.
+- A delete marker is `{"path":"...","deleted":true}`: it removes that file from the archives before this one.
 - A file whose sizes or place the C# reader refuses, or whose offset table does not lie inside it in order, is a
-  problem line with the C# reader's sentence. Which files a world takes, the order between archives and the limits
-  stay in the host.
+  problem line with the C# reader's sentence. So is an encrypted file in one piece over 64 MiB, more than one block a
+  host decodes at once (the C# reader extracts it). Which files a world takes, the order between archives and the
+  limits stay in the host.
 
 **The decoder `mpq`.** It takes a sector or a one-piece file whole, its first byte naming the compression: `0x02` zlib
 (with or without its Adler-32, as the contract's `DreamportZlib` reads it) and `0x10` bzip2 (one stream, randomised
 blocks refused). Any other compression byte (Huffman, ADPCM, sparse, LZMA, PKWARE, or a mix) is refused as not
 supported (-2), as the C# reader refuses it; anything that does not decode to exactly its size is refused (-1).
 
+**The decoder `mpq-encrypted`.** Only through `dp_decode_with(name, in, out, param, block)`: block `block` is
+decrypted with the key `param + block` (32 bits, wrapping), as MPQ encrypts sector `block` of a file; then, when it is
+as long as it decodes to, it is kept, otherwise it is decoded as `mpq` decodes. A `param` or `block` outside 0 to
+2^32 - 1 is refused (-5). Plain `dp_decode` refuses `mpq-encrypted` (-2), so a host that does not know `param` never
+reads an encrypted file's bytes wrongly; it refuses the entry instead.
+
 **Refusals.** `dp_list` refuses a whole archive with -2 when it is something this reader does not open: another
 format (5 and later), sectors over 16 MiB, no hash and block tables (HET and BET only), tables over 4,194,304
-entries, a `(listfile)` over 64 MiB or compressed in a way it does not decode, or tables more than 64 MiB apart
-(only when the archive has a file to list). It refuses with -1 for the rest: no MPQ header, a short header, tables
-outside the archive, a hash entry pointing past the block table, a `(listfile)` that cannot be read.
+entries, or a `(listfile)` over 64 MiB or compressed in a way it does not decode. It refuses with -1 for the rest: no
+MPQ header, a short header, tables outside the archive, a hash entry pointing past the block table, a `(listfile)`
+that cannot be read. Tables more than 64 MiB apart are listed (each table is its own reads); the archive line then
+proves a region over 64 MiB, which the C# reader refuses only in index mode.
 
-**What a listing cannot express (ABI v4).** Encrypted files, above. A later archive's file replacing an earlier one
-named in another case, and a later archive's delete marker: the C# reader decides both between archives, and one
-listing describes one archive.
-
-Measured 2026-12-03 in Wasmtime 48 from .NET 10 against the C# reader (`prototypes/ModuleOracles/Mpq`): the 89
-archives the C# suite writes or checks, each refusal it checks, and 1,000 damaged copies give the same refusals,
-archive lines, paths and problem lines; every file C# extracts reads back through the host to the same bytes, except
-the encrypted ones, each listed as a problem line. The decoder answers as the C# reader's on 50,223 pieces, valid
+Measured 2026-12-04 in Wasmtime 48 from .NET 10 against the C# reader (`prototypes/ModuleOracles/Mpq`): the 91
+archives the C# suite writes or checks, each refusal it checks, an archive whose tables lie 65 MiB apart, and 1,000
+damaged copies give the same refusals, archive lines, paths, problem lines and delete markers, and each encrypted
+file's param is the C# reader's key; every file C# extracts, 765 of them encrypted, reads back through the host to the
+same bytes, with no gaps. The decoders answer as the C# reader's on 3,223 pieces and 1,946 encrypted blocks, valid
 and damaged.
 
 ### Several archives
 
 The module describes `mpq` as `layered`: when a source finds several archives, the later one by name replaces the
-earlier one's files, and a file keeps the spelling it was first seen with. A delete marker is left out, as in one
-archive, so a file a later archive deletes stays from the earlier one. The C# reader removed it. Only later MPQ
-versions write delete markers.
+earlier one's files, a file keeps the spelling it was first seen with, and a later archive's delete marker removes
+the file from the earlier ones. On 304 folders of two to four archives (encrypted files, delete markers, names in
+other cases), a host applying `layered` and `deleted` as ABI v4 says writes the same files, path and bytes, as the C#
+reader. A host older than `deleted` refuses such a listing.
 
 ## From the base module
 

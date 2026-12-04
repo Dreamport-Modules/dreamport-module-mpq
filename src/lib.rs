@@ -1,6 +1,8 @@
 //! Somnium's Blizzard MPQ reader as a WebAssembly module (ABI v4): the reader `mpq`, formats 1 to 4, and the decoder
-//! `mpq`, one compressed piece of an MPQ file (its compression byte, then zlib or bzip2). A translation of the client's
-//! `Unpackers/Mpq/*.cs`. Its only import is `dp_host.read`, the container being listed.
+//! `mpq`, one compressed piece of an MPQ file (its compression byte, then zlib or bzip2), and the decoder `mpq-encrypted`,
+//! one block of an encrypted file, decrypted with the entry's param (the file's key) plus the block's index before it is
+//! decoded as `mpq` decodes. A translation of the client's `Unpackers/Mpq/*.cs`. Its only import is `dp_host.read`, the
+//! container being listed.
 
 mod host;
 mod inflate_walk;
@@ -12,11 +14,12 @@ use std::alloc::{alloc, dealloc, Layout};
 use std::cell::UnsafeCell;
 
 const ABI_VERSION: u32 = 4;
-const DESCRIPTION: &[u8] = br#"{"readers":["mpq"],"decoders":["mpq"],"layered":["mpq"]}"#;
+const DESCRIPTION: &[u8] = br#"{"readers":["mpq"],"decoders":["mpq","mpq-encrypted"],"layered":["mpq"]}"#;
 const ALIGN: usize = 16;
 
 const CORRUPT: i64 = -1;
 const UNSUPPORTED: i64 = -2;
+const MOST_KEY: i64 = u32::MAX as i64;
 
 struct State(UnsafeCell<Vec<u8>>);
 
@@ -51,28 +54,50 @@ pub extern "C" fn dp_free(ptr: u32, len: u32) {
     }
 }
 
+/// Without a param only `mpq` decodes: an encrypted block has no key here, so `mpq-encrypted` is refused, never misread.
 #[no_mangle]
 pub extern "C" fn dp_decode(name_ptr: u32, name_len: u32, in_ptr: u32, in_len: u32, out_ptr: u32, out_len: u32) -> i64 {
+    decode(name_ptr, name_len, in_ptr, in_len, out_ptr, out_len, None)
+}
+
+/// An entry's block with its param: for `mpq-encrypted` the file's key, the block decrypted with the key plus `block`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn dp_decode_with(name_ptr: u32, name_len: u32, in_ptr: u32, in_len: u32, out_ptr: u32, out_len: u32, param: i64, block: i64) -> i64 {
+    if !(0..=MOST_KEY).contains(&param) || !(0..=MOST_KEY).contains(&block) {
+        return decode(name_ptr, name_len, in_ptr, in_len, out_ptr, out_len, Some(Err(())));
+    }
+    let key = (param as u32).wrapping_add(block as u32);
+    decode(name_ptr, name_len, in_ptr, in_len, out_ptr, out_len, Some(Ok(key)))
+}
+
+fn decode(name_ptr: u32, name_len: u32, in_ptr: u32, in_len: u32, out_ptr: u32, out_len: u32, key: Option<Result<u32, ()>>) -> i64 {
     if (name_ptr == 0 && name_len != 0) || (in_ptr == 0 && in_len != 0) || (out_ptr == 0 && out_len != 0) || out_len > i32::MAX as u32 {
         return host::BAD_ARGUMENTS;
     }
     let name: &[u8] = if name_len == 0 { &[] } else { unsafe { std::slice::from_raw_parts(name_ptr as usize as *const u8, name_len as usize) } };
     let input: &[u8] = if in_len == 0 { &[] } else { unsafe { std::slice::from_raw_parts(in_ptr as usize as *const u8, in_len as usize) } };
     let output: &mut [u8] = if out_len == 0 { &mut [] } else { unsafe { std::slice::from_raw_parts_mut(out_ptr as usize as *mut u8, out_len as usize) } };
-    if name != b"mpq" {
-        output.fill(0);
-        return UNSUPPORTED;
-    }
-    match mpq::file_bytes::decompress(input, output) {
+    let decoded = match (name, key) {
+        (_, Some(Err(()))) => Err(host::BAD_ARGUMENTS),
+        (b"mpq", _) => mpq::file_bytes::decompress(input, output).map_err(|problem| answer(&problem)),
+        (b"mpq-encrypted", Some(Ok(key))) => mpq::file_bytes::keyed(input, key, output).map_err(|problem| problem.map_or(host::TOO_LARGE, |p| answer(&p))),
+        _ => Err(UNSUPPORTED),
+    };
+    match decoded {
         Ok(()) => out_len as i64,
-        Err(problem) => {
+        Err(refused) => {
             output.fill(0);
-            if problem.starts_with(mpq::unpack::OTHER_CODEC) {
-                UNSUPPORTED
-            } else {
-                CORRUPT
-            }
+            refused
         }
+    }
+}
+
+fn answer(problem: &str) -> i64 {
+    if problem.starts_with(mpq::unpack::OTHER_CODEC) {
+        UNSUPPORTED
+    } else {
+        CORRUPT
     }
 }
 

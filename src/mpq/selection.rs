@@ -1,6 +1,7 @@
-//! MpqSelection.cs, what one archive keeps of it: a file that does not exist is passed over, and a delete marker, a patch
-//! file or an imploded file is left out as the C# reader leaves it out. Choosing between archives, the entries option and
-//! the limits stay in the host. A kept file's sizes are checked as the C# reader checks them in index mode.
+//! MpqSelection.cs, what one archive says of each file it names: a file that does not exist is passed over, a delete
+//! marker removes the file from earlier archives, and a patch file or an imploded file is left out as the C# reader leaves
+//! it out. Choosing between archives, the entries option and the limits stay in the host. A kept file's sizes are checked
+//! as the C# reader checks them in index mode.
 
 use super::block::{Block, COMPRESS, DELETE_MARKER, EXISTS, IMPLODE, PATCH_FILE, SINGLE_UNIT};
 use super::header::Header;
@@ -8,8 +9,24 @@ use super::unpack::*;
 
 pub const MOST_DECODED: u32 = 64 << 20;
 
-pub fn left_out(block: &Block) -> bool {
-    !block.is(EXISTS) || block.is(DELETE_MARKER) || block.is(PATCH_FILE) || block.is(IMPLODE)
+#[derive(PartialEq, Eq)]
+pub enum Kind {
+    Kept,
+    Deleted,
+    LeftOut,
+}
+
+/// In the order the C# reader asks: existence first, then the delete marker, then what it does not decode.
+pub fn kind(block: &Block) -> Kind {
+    if !block.is(EXISTS) {
+        Kind::LeftOut
+    } else if block.is(DELETE_MARKER) {
+        Kind::Deleted
+    } else if block.is(PATCH_FILE) || block.is(IMPLODE) {
+        Kind::LeftOut
+    } else {
+        Kind::Kept
+    }
 }
 
 pub fn sizes(block: &Block, header: &Header, length: i64) -> Option<&'static str> {
