@@ -1,0 +1,95 @@
+//! The ABI v4 listing: UTF-8 JSON Lines, the container first, then one line per file its listfile names, in that order.
+
+use crate::host::{Container, Refused, TOO_LARGE};
+use crate::mpq::locate::{self, Range, MOST_PROOF};
+use crate::mpq::unpack::{refusal, TABLES_APART};
+use crate::mpq::{listing, selection, Failed};
+use std::fmt::Write;
+
+pub fn list_mpq(file: &Container) -> Result<Vec<u8>, Refused> {
+    let mpq = match listing::read(file) {
+        Ok(mpq) => mpq,
+        Err(Failed::Problem(problem)) => return Err(Refused(refusal(&problem))),
+        Err(Failed::Host(refused)) => return Err(refused),
+    };
+    let kept: Vec<_> = mpq.named.iter().filter(|n| !selection::left_out(&mpq.tables.blocks[n.block])).collect();
+    let (index_at, index_length) = locate::proven(&mpq);
+    if !kept.is_empty() && index_length > MOST_PROOF {
+        return Err(Refused(refusal(TABLES_APART)));
+    }
+
+    let mut lines = Lines::default();
+    let mut line = String::new();
+    let _ = write!(line, "{{\"archive\":{{\"indexAt\":{},\"indexLength\":{},\"mount\":\"\"}}}}", index_at, index_length);
+    lines.add(&line)?;
+
+    for named in kept {
+        line.clear();
+        line.push_str("{\"path\":");
+        quote(&mut line, &named.path);
+        match locate::one(file, &mpq, named)? {
+            Ok(range) => entry(&mut line, &range),
+            Err(problem) => {
+                line.push_str(",\"problem\":");
+                quote(&mut line, problem.as_bytes());
+            }
+        }
+        line.push('}');
+        lines.add(&line)?;
+    }
+    Ok(lines.out)
+}
+
+fn entry(line: &mut String, r: &Range) {
+    let _ = write!(
+        line,
+        ",\"offset\":{},\"length\":{},\"method\":{},\"size\":{},\"decoder\":\"{}\",\"blockSize\":{},\"blocks\":",
+        r.offset, r.length, r.method, r.size, r.decoder, r.block_size
+    );
+    numbers(line, &r.blocks);
+    if !r.stored_blocks.is_empty() {
+        line.push_str(",\"storedBlocks\":");
+        numbers(line, &r.stored_blocks);
+    }
+}
+
+fn numbers(line: &mut String, values: &[u32]) {
+    line.push('[');
+    for (i, v) in values.iter().enumerate() {
+        if i > 0 {
+            line.push(',');
+        }
+        let _ = write!(line, "{}", v);
+    }
+    line.push(']');
+}
+
+/// One character per byte, as the C# reader reads the listfile.
+fn quote(line: &mut String, latin: &[u8]) {
+    line.push('"');
+    for &b in latin {
+        match b {
+            b'"' => line.push_str("\\\""),
+            b'\\' => line.push_str("\\\\"),
+            b if b < 0x20 => {
+                let _ = write!(line, "\\u{:04x}", b);
+            }
+            b => line.push(b as char),
+        }
+    }
+    line.push('"');
+}
+
+#[derive(Default)]
+struct Lines {
+    out: Vec<u8>,
+}
+
+impl Lines {
+    fn add(&mut self, line: &str) -> Result<(), Refused> {
+        self.out.try_reserve(line.len() + 1).map_err(|_| Refused(TOO_LARGE))?;
+        self.out.extend_from_slice(line.as_bytes());
+        self.out.push(b'\n');
+        Ok(())
+    }
+}
